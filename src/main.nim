@@ -4,22 +4,39 @@ import colorize
 import ./utils/utils_legacy
 import ./apps/head
 import ./apps/tail
+import ./apps/interleave
+import ./apps/deinterleave
 import ./apps/bases
+import ./apps/stats
+import ./apps/phix
 
 var progs = {
   "head":  seqfuHead,
   "tail":  seqfuTail,
+  "interleave": seqfuInterleave,
+  "deinterleave": seqfuDeinterleave,
+  "phix":  seqfuPhix,
   "bases": seqfuBases,
+  "stats": seqfuStats,
 }.toTable
 
-proc main(args: var seq[string]): int =
-  var
-    helps = {
-      "head":  "print first sequences",
-      "tail":  "print last sequences",
-      "bases": "print base composition",
-    }.toTable
+let helpGroups = @[
+  ("General Operations", @[
+    ("head",  "print first sequences"),
+    ("tail",  "print last sequences"),
+    ("interleave", "interleave paired FASTQ"),
+    ("deinterleave", "split interleaved FASTQ into R1/R2"),
+  ]),
+  ("Filtering and Trimming", @[
+    ("phix",  "remove PhiX contamination"),
+  ]),
+  ("Analysis and Reporting", @[
+    ("bases", "print base composition"),
+    ("stats", "print file statistics"),
+  ]),
+]
 
+proc main(args: var seq[string]): int =
   if len(args) == 1 and (args[0] == "--version" or args[0] == "version" or args[0] == "-v"):
     echo(version())
     0
@@ -45,8 +62,11 @@ proc main(args: var seq[string]): int =
                  |_|              
     
 """.fgCyan
-    for k, v in helps:
-      echo "  ", format("· $1: $2", k & repeat(" ", 20 - len(k)), v)
+    for group in helpGroups:
+      echo group[0]
+      for tool in group[1]:
+        echo "  ", format("· $1: $2", tool[0] & repeat(" ", max(1, 20 - len(tool[0]))), tool[1])
+      echo ""
     echo "\nType 'seqfu version' or 'seqfu cite' to print the version and paper, respectively.\nAdd --help after each command to print its usage."
     if len(args) > 0 and args[0] != "--help":
       echo "Unknown subprogram: ", args[0]
