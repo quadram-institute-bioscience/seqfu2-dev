@@ -8,10 +8,12 @@ import readfx/writer
 import lesster
 import strutils
 from os import fileExists, getEnv
+from osproc import countProcessors
 import docopt
 import ../utils/utils_legacy
 
 const fullHelpMarkdown = staticRead("man/interleave.md")
+const directWriteBufferSize = 4 * 1024 * 1024
 
 
 proc optString(args: auto, key: string): string =
@@ -56,9 +58,63 @@ proc ensureWriter(writer: var FastxWriter,
   let
     compress = outputFile.endsWith(".gz")
     fmt = if rec.quality.len > 0: fxfFastq else: fxfFasta
+    compressionThreads = if compress: max(1, countProcessors() - 1) else: 1
   writer = fastxWriter(format = fmt, compression = compress,
-                       destination = fileDestination(outputFile))
+                       destination = fileDestination(outputFile),
+                       compressionThreads = compressionThreads)
   writerReady = true
+
+
+proc ensureStdoutWriter(writer: var FastxWriter,
+                        writerReady: var bool,
+                        rec: FQRecord) =
+  if writerReady:
+    return
+  let
+    fmt = if rec.quality.len > 0: fxfFastq else: fxfFasta
+  writer = fastxWriter(format = fmt, compression = false,
+                       destination = stdoutDestination())
+  writerReady = true
+
+
+proc appendPtrField(buffer: var string, fieldPtr: ptr char, fieldLen: int) =
+  if fieldPtr.isNil or fieldLen <= 0:
+    return
+  let oldLen = buffer.len
+  buffer.setLen(oldLen + fieldLen)
+  copyMem(addr buffer[oldLen], fieldPtr, fieldLen)
+
+
+proc appendRecordPtr(buffer: var string, rec: FQRecordPtr) =
+  let hasQuality = rec.qualityLen > 0
+  if hasQuality:
+    buffer.add('@')
+  else:
+    buffer.add('>')
+
+  appendPtrField(buffer, rec.name, rec.nameLen)
+
+  if rec.commentLen > 0:
+    buffer.add(' ')
+    appendPtrField(buffer, rec.comment, rec.commentLen)
+
+  buffer.add('\n')
+  appendPtrField(buffer, rec.sequence, rec.sequenceLen)
+
+  if hasQuality:
+    buffer.add("\n+\n")
+    appendPtrField(buffer, rec.quality, rec.qualityLen)
+  buffer.add('\n')
+
+
+proc flushDirectBuffer(buffer: var string, outFile: File) =
+  if buffer.len == 0:
+    return
+  if outFile == nil:
+    stdout.write(buffer)
+  else:
+    outFile.write(buffer)
+  buffer.setLen(0)
 
 
 proc seqfuInterleave*(argv: var seq[string]): int =
@@ -139,9 +195,15 @@ Options:
   let
     outputFile = optString(args, "--output")
     useWriter = outputFile.len > 0
+    outputIsGzip = useWriter and outputFile.endsWith(".gz")
+    inputIsGzip = read1.endsWith(".gz") or read2.endsWith(".gz")
     checkNames = bool(args["--check"])
     prefix = optString(args, "--prefix")
     sep = $args["--sep"]
+    hasPrefix = prefix.len > 0
+    stripOnly = stripComments and not hasPrefix
+    canUsePtrFastPath = not hasPrefix and not stripOnly and
+                        not outputIsGzip and not inputIsGzip
 
   if read1 == "-" and getEnv("SEQFU_QUIET") == "":
     stderr.writeLine("[seqfu interleave] Reading R1 from STDIN.")
@@ -156,39 +218,97 @@ Options:
   var
     writer: FastxWriter
     writerReady = false
+    outputHandled = false
     pairs = 0
 
   try:
     {.cast(gcsafe).}:
-      for pair in readFQPair(read1, read2, checkNames = checkNames):
-        inc(pairs)
-        var r1 = pair.read1
-        var r2 = pair.read2
-
-        if prefix.len > 0:
-          let newName = prefix & sep & $pairs
-          r1.name = newName
-          r2.name = newName
-          r1.comment = ""
-          r2.comment = ""
-        elif stripComments:
-          r1.comment = ""
-          r2.comment = ""
-
+      if canUsePtrFastPath:
+        var outFile: File
+        var directBuffer = newStringOfCap(directWriteBufferSize)
         if useWriter:
-          ensureWriter(writer, writerReady, outputFile, r1)
-          writer.writeRecord(r1)
-          writer.writeRecord(r2)
+          if not open(outFile, outputFile, fmWrite):
+            stderr.writeLine("ERROR: cannot open output file: ", outputFile)
+            return 1
+          outputHandled = true
+        try:
+          for pair in readFQPairPtr(read1, read2, checkNames = checkNames):
+            inc(pairs)
+            appendRecordPtr(directBuffer, pair.read1)
+            appendRecordPtr(directBuffer, pair.read2)
+            if directBuffer.len >= directWriteBufferSize:
+              flushDirectBuffer(directBuffer, outFile)
+          flushDirectBuffer(directBuffer, outFile)
+        finally:
+          if outFile != nil:
+            outFile.close()
+      elif useWriter:
+        if hasPrefix:
+          for pair in readFQPair(read1, read2, checkNames = checkNames):
+            inc(pairs)
+            let newName = prefix & sep & $pairs
+            var r1 = pair.read1
+            var r2 = pair.read2
+            r1.name = newName
+            r2.name = newName
+            r1.comment = ""
+            r2.comment = ""
+            ensureWriter(writer, writerReady, outputFile, r1)
+            writer.writeRecord(r1)
+            writer.writeRecord(r2)
+        elif stripOnly:
+          for pair in readFQPair(read1, read2, checkNames = checkNames):
+            inc(pairs)
+            var r1 = pair.read1
+            var r2 = pair.read2
+            r1.comment = ""
+            r2.comment = ""
+            ensureWriter(writer, writerReady, outputFile, r1)
+            writer.writeRecord(r1)
+            writer.writeRecord(r2)
         else:
-          print_seq(r1, nil)
-          print_seq(r2, nil)
+          for pair in readFQPair(read1, read2, checkNames = checkNames):
+            inc(pairs)
+            ensureWriter(writer, writerReady, outputFile, pair.read1)
+            writer.writeRecord(pair.read1)
+            writer.writeRecord(pair.read2)
+      else:
+        if hasPrefix:
+          for pair in readFQPair(read1, read2, checkNames = checkNames):
+            inc(pairs)
+            let newName = prefix & sep & $pairs
+            var r1 = pair.read1
+            var r2 = pair.read2
+            r1.name = newName
+            r2.name = newName
+            r1.comment = ""
+            r2.comment = ""
+            ensureStdoutWriter(writer, writerReady, r1)
+            writer.writeRecord(r1)
+            writer.writeRecord(r2)
+        elif stripOnly:
+          for pair in readFQPair(read1, read2, checkNames = checkNames):
+            inc(pairs)
+            var r1 = pair.read1
+            var r2 = pair.read2
+            r1.comment = ""
+            r2.comment = ""
+            ensureStdoutWriter(writer, writerReady, r1)
+            writer.writeRecord(r1)
+            writer.writeRecord(r2)
+        else:
+          for pair in readFQPair(read1, read2, checkNames = checkNames):
+            inc(pairs)
+            ensureStdoutWriter(writer, writerReady, pair.read1)
+            writer.writeRecord(pair.read1)
+            writer.writeRecord(pair.read2)
   except Exception as e:
     stderr.writeLine("ERROR: failed while interleaving: ", e.msg)
     return 1
 
   if writerReady:
     writer.close()
-  elif useWriter:
+  elif useWriter and not outputHandled:
     # Ensure explicit output target exists even when input is empty.
     var outFile = open(outputFile, fmWrite)
     outFile.close()

@@ -52,6 +52,8 @@ assert_eq "stats --csv uses comma delimiter" \
 out_t1="$("$SEQFU_BIN" stats --threads 1 "$FASTQ" "$FASTA")"
 out_t2="$("$SEQFU_BIN" stats --threads 2 "$FASTQ" "$FASTA")"
 assert_eq "stats --threads 1 and 2 produce identical output" "$out_t1" "$out_t2"
+out_t2_short="$("$SEQFU_BIN" stats -T 2 "$FASTQ" "$FASTA")"
+assert_eq "stats -T alias matches --threads output" "$out_t2" "$out_t2_short"
 
 sorted_tot="$("$SEQFU_BIN" stats -b --sort-by tot \
   "$BASES_DIR/base_g.fa" "$BASES_DIR/base_at.fa" | awk -F'\t' 'NR==2 || NR==3 {print $1}')"
@@ -71,11 +73,15 @@ assert_contains "stats --json contains numeric N50 field" "$json_out" '"N50":4'
 help_text="$("$SEQFU_BIN" stats --help)"
 assert_contains "stats help documents --tab-viewer" "$help_text" "--tab-viewer"
 assert_contains "stats help documents --interactive-table alias" "$help_text" "--interactive-table"
+assert_contains "stats help documents --abspath alias" "$help_text" "--abspath"
+assert_contains "stats help documents --full-help" "$help_text" "--full-help"
 
 assert_exit_code "stats rejects --tab-viewer with --nice" 1 \
   "$SEQFU_BIN" stats -V -n "$FASTQ"
 assert_exit_code "stats accepts --interactive-table alias in conflict checks" 1 \
   "$SEQFU_BIN" stats --interactive-table -n "$FASTQ"
+assert_exit_code "stats rejects --basename with --abspath alias" 1 \
+  "$SEQFU_BIN" stats --abspath -b "$FASTQ"
 
 set +e
 partial_out="$("$SEQFU_BIN" stats "$FASTQ" "$ROOT/tests/data/fastq/missing.fastq" 2>/dev/null)"

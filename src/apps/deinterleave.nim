@@ -9,10 +9,12 @@ import readfx/writer
 import lesster
 import strutils
 from os import fileExists, getEnv
+from osproc import countProcessors
 import docopt
 import ../utils/utils_legacy
 
 const fullHelpMarkdown = staticRead("man/deinterleave.md")
+const directWriteBufferSize = 4 * 1024 * 1024
 
 
 proc optString(args: auto, key: string): string =
@@ -38,9 +40,58 @@ proc ensureWriter(writer: var FastxWriter,
   let
     compress = outputFile.endsWith(".gz")
     fmt = if rec.quality.len > 0: fxfFastq else: fxfFasta
+    compressionThreads = if compress: max(1, countProcessors() - 1) else: 1
   writer = fastxWriter(format = fmt, compression = compress,
-                       destination = fileDestination(outputFile))
+                       destination = fileDestination(outputFile),
+                       compressionThreads = compressionThreads)
   writerReady = true
+
+
+proc createEmptyOutput(outputFile: string) =
+  if outputFile.endsWith(".gz"):
+    let compressionThreads = max(1, countProcessors() - 1)
+    var writer = fastxWriter(format = fxfFastq, compression = true,
+                             destination = fileDestination(outputFile),
+                             compressionThreads = compressionThreads)
+    writer.close()
+  else:
+    var f = open(outputFile, fmWrite)
+    f.close()
+
+
+proc appendPtrField(buffer: var string, fieldPtr: ptr char, fieldLen: int) =
+  if fieldPtr.isNil or fieldLen <= 0:
+    return
+  let oldLen = buffer.len
+  buffer.setLen(oldLen + fieldLen)
+  copyMem(addr buffer[oldLen], fieldPtr, fieldLen)
+
+
+proc appendRecordPtr(buffer: var string, rec: FQRecordPtr) =
+  let hasQuality = rec.qualityLen > 0
+  if hasQuality:
+    buffer.add('@')
+  else:
+    buffer.add('>')
+
+  appendPtrField(buffer, rec.name, rec.nameLen)
+  if rec.commentLen > 0:
+    buffer.add(' ')
+    appendPtrField(buffer, rec.comment, rec.commentLen)
+
+  buffer.add('\n')
+  appendPtrField(buffer, rec.sequence, rec.sequenceLen)
+  if hasQuality:
+    buffer.add("\n+\n")
+    appendPtrField(buffer, rec.quality, rec.qualityLen)
+  buffer.add('\n')
+
+
+proc flushDirectBuffer(buffer: var string, outFile: File) =
+  if buffer.len == 0:
+    return
+  outFile.write(buffer)
+  buffer.setLen(0)
 
 
 proc seqfuDeinterleave*(argv: var seq[string]): int =
@@ -107,6 +158,10 @@ Options:
     outR1 = outputBase & r1Ext
     outR2 = outputBase & r2Ext
 
+  if outR1 == outR2:
+    stderr.writeLine("ERROR: R1 and R2 output paths are identical: ", outR1)
+    return 1
+
   if inputFile == "-" and getEnv("SEQFU_QUIET") == "":
     stderr.writeLine("[seqfu deinterleave] Reading from STDIN.")
 
@@ -119,61 +174,151 @@ Options:
   var
     writer1, writer2: FastxWriter
     writer1Ready, writer2Ready = false
+    outputHandled = false
     pairs = 0
     rec1: FQRecord
     isR1 = true
+    hasPrefix = prefix.len > 0
+    stripOnly = stripComments and not hasPrefix
+    outputIsGzip = outR1.endsWith(".gz") or outR2.endsWith(".gz")
+    canUsePtrFastPath = not hasPrefix and not stripOnly and not outputIsGzip
+    mismatchMsg = ""
+    runtimeFailure = false
+    ptrOddWarning = false
 
   try:
     {.cast(gcsafe).}:
-      for rec in readFQ(inputFile):
-        if isR1:
-          rec1 = rec
-        else:
-          inc(pairs)
-          var r1 = rec1
-          var r2 = rec
-
-          if checkNames:
-            if pairBaseName(r1.name) != pairBaseName(r2.name):
-              stderr.writeLine("ERROR: pair ", pairs, " name mismatch: ",
-                               r1.name, " vs ", r2.name)
-              return 1
-
-          if prefix.len > 0:
+      if canUsePtrFastPath:
+        var
+          outFile1, outFile2: File
+          directBuffer1 = newStringOfCap(directWriteBufferSize)
+          directBuffer2 = newStringOfCap(directWriteBufferSize)
+        if not open(outFile1, outR1, fmWrite):
+          stderr.writeLine("ERROR: cannot open output file: ", outR1)
+          return 1
+        if not open(outFile2, outR2, fmWrite):
+          outFile1.close()
+          stderr.writeLine("ERROR: cannot open output file: ", outR2)
+          return 1
+        outputHandled = true
+        try:
+          for pair in readFQInterleavedPairPtr(inputFile, checkNames = checkNames):
+            inc(pairs)
+            appendRecordPtr(directBuffer1, pair.read1)
+            appendRecordPtr(directBuffer2, pair.read2)
+            if directBuffer1.len >= directWriteBufferSize:
+              flushDirectBuffer(directBuffer1, outFile1)
+            if directBuffer2.len >= directWriteBufferSize:
+              flushDirectBuffer(directBuffer2, outFile2)
+          flushDirectBuffer(directBuffer1, outFile1)
+          flushDirectBuffer(directBuffer2, outFile2)
+        finally:
+          outFile1.close()
+          outFile2.close()
+      elif hasPrefix:
+        for rec in readFQ(inputFile):
+          if isR1:
+            rec1 = rec
+          else:
+            inc(pairs)
+            var r1 = rec1
+            var r2 = rec
+            if checkNames and pairBaseName(r1.name) != pairBaseName(r2.name):
+              mismatchMsg = "ERROR: pair " & $pairs & " name mismatch: " &
+                            r1.name & " vs " & r2.name
+              break
             let newName = prefix & sep & $pairs
             r1.name = newName
             r2.name = newName
             r1.comment = ""
             r2.comment = ""
-          elif stripComments:
+            ensureWriter(writer1, writer1Ready, outR1, r1)
+            ensureWriter(writer2, writer2Ready, outR2, r2)
+            writer1.writeRecord(r1)
+            writer2.writeRecord(r2)
+          isR1 = not isR1
+      elif stripOnly:
+        for rec in readFQ(inputFile):
+          if isR1:
+            rec1 = rec
+          else:
+            inc(pairs)
+            var r1 = rec1
+            var r2 = rec
+            if checkNames and pairBaseName(r1.name) != pairBaseName(r2.name):
+              mismatchMsg = "ERROR: pair " & $pairs & " name mismatch: " &
+                            r1.name & " vs " & r2.name
+              break
             r1.comment = ""
             r2.comment = ""
-
-          ensureWriter(writer1, writer1Ready, outR1, r1)
-          ensureWriter(writer2, writer2Ready, outR2, r2)
-          writer1.writeRecord(r1)
-          writer2.writeRecord(r2)
-
-        isR1 = not isR1
+            ensureWriter(writer1, writer1Ready, outR1, r1)
+            ensureWriter(writer2, writer2Ready, outR2, r2)
+            writer1.writeRecord(r1)
+            writer2.writeRecord(r2)
+          isR1 = not isR1
+      elif checkNames:
+        for rec in readFQ(inputFile):
+          if isR1:
+            rec1 = rec
+          else:
+            inc(pairs)
+            if pairBaseName(rec1.name) != pairBaseName(rec.name):
+              mismatchMsg = "ERROR: pair " & $pairs & " name mismatch: " &
+                            rec1.name & " vs " & rec.name
+              break
+            ensureWriter(writer1, writer1Ready, outR1, rec1)
+            ensureWriter(writer2, writer2Ready, outR2, rec)
+            writer1.writeRecord(rec1)
+            writer2.writeRecord(rec)
+          isR1 = not isR1
+      else:
+        for rec in readFQ(inputFile):
+          if isR1:
+            rec1 = rec
+          else:
+            inc(pairs)
+            ensureWriter(writer1, writer1Ready, outR1, rec1)
+            ensureWriter(writer2, writer2Ready, outR2, rec)
+            writer1.writeRecord(rec1)
+            writer2.writeRecord(rec)
+          isR1 = not isR1
+  except ValueError as e:
+    if canUsePtrFastPath and e.msg.startsWith("Sequence name mismatch at record "):
+      mismatchMsg = "ERROR: " & e.msg
+    else:
+      stderr.writeLine("ERROR: failed while deinterleaving: ", e.msg)
+      runtimeFailure = true
+  except IOError as e:
+    if canUsePtrFastPath and
+       e.msg.contains("ended prematurely after") and
+       e.msg.contains("complete pairs"):
+      ptrOddWarning = true
+    else:
+      stderr.writeLine("ERROR: failed while deinterleaving: ", e.msg)
+      runtimeFailure = true
   except Exception as e:
     stderr.writeLine("ERROR: failed while deinterleaving: ", e.msg)
-    return 1
+    runtimeFailure = true
 
-  if not isR1:
+  if mismatchMsg.len == 0 and (not isR1 or ptrOddWarning):
     # isR1 is false means the last record processed was an R1 with no R2 partner
     stderr.writeLine("WARNING: odd number of records — last R1 record was discarded.")
 
   if writer1Ready:
     writer1.close()
-  else:
-    var f = open(outR1, fmWrite)
-    f.close()
+  elif not outputHandled:
+    createEmptyOutput(outR1)
 
   if writer2Ready:
     writer2.close()
-  else:
-    var f = open(outR2, fmWrite)
-    f.close()
+  elif not outputHandled:
+    createEmptyOutput(outR2)
+
+  if mismatchMsg.len > 0:
+    stderr.writeLine(mismatchMsg)
+    return 1
+  if runtimeFailure:
+    return 1
 
   if verbose:
     stderr.writeLine("Deinterleaved ", pairs, " pairs.")

@@ -8,7 +8,10 @@ import ./apps/interleave
 import ./apps/deinterleave
 import ./apps/bases
 import ./apps/stats
+import ./apps/counts
 import ./apps/phix
+import ./apps/primer
+import ./apps/derep
 
 var progs = {
   "head":  seqfuHead,
@@ -16,8 +19,12 @@ var progs = {
   "interleave": seqfuInterleave,
   "deinterleave": seqfuDeinterleave,
   "phix":  seqfuPhix,
+  "primers": seqfuPrimers,
   "bases": seqfuBases,
   "stats": seqfuStats,
+  "counts": seqfuCounts,
+  "count": seqfuCounts,
+  "derep": seqfuDerep,
 }.toTable
 
 let helpGroups = @[
@@ -28,9 +35,12 @@ let helpGroups = @[
     ("deinterleave", "split interleaved FASTQ into R1/R2"),
   ]),
   ("Filtering and Trimming", @[
+    ("primers", "remove amplicon primers"),
     ("phix",  "remove PhiX contamination"),
   ]),
   ("Analysis and Reporting", @[
+    ("counts", "count records (paired-end aware)"),
+    ("derep", "collapse identical sequences (dereplication)"),
     ("bases", "print base composition"),
     ("stats", "print file statistics"),
   ]),

@@ -10,10 +10,13 @@ import malebolgia
 import json
 import tableview
 import algorithm
+import lesster
 import docopt
 from os import fileExists, absolutePath, getEnv
 import ../utils/utils_legacy
 import ../utils/stats_utils
+
+const fullHelpMarkdown = staticRead("man/stats.md")
 
 
 type
@@ -200,40 +203,63 @@ proc toJsonNode(s: FastxStats): JsonNode =
 
 proc seqfuStats*(argv: var seq[string]): int =
   let args = docopt("""
-Usage: stats [options] [<inputfile> ...]
+Usage:
+  stats [options] [<inputfile> ...]
+  stats --full-help
 
 Compute FASTA/FASTQ sequence-length statistics.
 If no files are provided, reads from standard input.
 
 Options:
-  -a, --abs-path            Print absolute paths
-  -b, --basename            Print only filenames
-  -n, --nice                Print aligned terminal table
-  -j, --json                Print JSON
-  -V, --tab-viewer          Open interactive table view (TUI)
-  --interactive-table       Alias for --tab-viewer
-  -s, --sort-by KEY         Sort by: filename, counts, n50, tot, avg, min, max, n75, n90, aun [default: none]
-                            descending for values, ascending for filenames
-  -r, --reverse             Reverse sort order
-  --threads INT             Worker threads [default: $1]
-  -t, --thousands           Add thousands separator (tabbed/nice output)
-  --csv                     Separate output by commas instead of tabs
-  --gc                      Also print GC ratio (excluding Ns)
-  --index                   Also print contig index (L50, L75, L90)
-  --multiqc FILE            Save MultiQC report to FILE
-  --precision INT           Decimal places [default: 2]
-  --noheader                Do not print header
-  -v, --verbose             Verbose output
-  -h, --help                Show this help
+  Path labeling:
+    -a, --abs-path          Print absolute paths (alias: --abspath)
+    --abspath               Alias for --abs-path
+    -b, --basename          Print only basenames
+
+  Output mode:
+    -n, --nice              Print aligned terminal table
+    -j, --json              Print JSON
+    -V, --tab-viewer        Open interactive table view (TUI)
+    --interactive-table     Alias for --tab-viewer
+
+  Output content:
+    --gc                    Add GC ratio (%GC, excluding Ns)
+    --index                 Add contig index columns (L50, L75, L90)
+    --precision INT         Decimal places [default: 2]
+    --noheader              Do not print header (TSV/CSV output)
+
+  Delimited output:
+    --csv                   Use comma separator instead of tab
+    -t, --thousands         Add thousands separators (TSV/nice output)
+    --multiqc FILE          Save MultiQC report to FILE
+
+  Sorting:
+    -s, --sort-by KEY       Sort key: none, filename, count(s), sum/tot, avg, min, max, n50, n75, n90, aun [default: none]
+                            defaults: filename ascending, numeric fields descending
+    -r, --reverse           Reverse sort order
+
+  Runtime:
+    -T, --threads INT       Worker threads [default: $1]
+
+  Diagnostics:
+    -v, --verbose           Verbose output
+    --full-help             Open bundled extended help in an interactive viewer
+    -h, --help              Show this help
 
   """.multiReplace(("$1", $ThreadPoolSize)), version = version(), argv = argv)
+
+  if bool(args["--full-help"]):
+    viewText(fullHelpMarkdown.splitLines(),
+             title = "seqfu stats --full-help",
+             markdownMode = true)
+    return 0
 
   verbose = bool(args["--verbose"])
 
   let
     reverse = bool(args["--reverse"])
     printBasename = bool(args["--basename"])
-    printAbs = bool(args["--abs-path"])
+    printAbs = bool(args["--abs-path"]) or bool(args["--abspath"])
     nice = bool(args["--nice"])
     printJson = bool(args["--json"])
     interactiveTable = bool(args["--tab-viewer"]) or bool(args["--interactive-table"])
@@ -279,14 +305,17 @@ Options:
 Sample	col1	col2	col3	col4	col5	col6	col7	col8	col9	col10
 """
 
+  if printAbs and printBasename:
+    stderr.writeLine("ERROR: --abs-path/--abspath and --basename are mutually exclusive")
+    return 1
   if nice and printJson:
     stderr.writeLine("ERROR: --nice and --json are mutually exclusive")
     return 1
   if interactiveTable and printJson:
-    stderr.writeLine("ERROR: --tab-viewer and --json are mutually exclusive")
+    stderr.writeLine("ERROR: --tab-viewer/--interactive-table and --json are mutually exclusive")
     return 1
   if interactiveTable and nice:
-    stderr.writeLine("ERROR: --tab-viewer and --nice are mutually exclusive")
+    stderr.writeLine("ERROR: --tab-viewer/--interactive-table and --nice are mutually exclusive")
     return 1
 
   var
@@ -398,6 +427,7 @@ Sample	col1	col2	col3	col4	col5	col6	col7	col8	col9	col10
   var sortKey = skNone
   if not parseStatsSortKey(sortKeyRaw, sortKey):
     stderr.writeLine("ERROR: Invalid sort key: ", sortKeyRaw)
+    stderr.writeLine("       Valid values: none, filename, count(s), sum/tot, avg, min, max, n50, n75, n90, aun.")
     return 1
 
   if sortKey == skNone:

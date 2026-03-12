@@ -1,0 +1,14 @@
+>seqA;size=2;
+acgt
+>seqB
+ACGT
+>seqC size=3;
+TTTT
+>seqD;size=2;
+TTTT
+>seqE
+ACGT
+>short
+AA
+>long
+ACGTACGTACGT

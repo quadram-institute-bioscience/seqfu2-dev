@@ -1,3 +1,7 @@
 _legacy/
 .DS_*
 ./data
+data/*
+xl/
+./legacy-*/
+legacy-test/
