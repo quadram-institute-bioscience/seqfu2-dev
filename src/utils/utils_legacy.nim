@@ -89,6 +89,34 @@ proc fmtFloat*(value      : float,
     return sign & integer & decimal
 
 
+proc fmtIntSep*(value: int, thousandSep: string = ","): string =
+    let digits = $value
+    var
+        start = 0
+        integer = digits
+
+    if digits.len == 0:
+        return digits
+
+    if digits[0] == '-':
+        start = 1
+        integer = digits[1 .. ^1]
+
+    if integer.len <= 3:
+        return digits
+
+    var chunks: seq[string] = @[]
+    var i = integer.len
+    while i > 3:
+        chunks.insert(integer[i - 3 ..< i], 0)
+        i -= 3
+    chunks.insert(integer[0 ..< i], 0)
+
+    result = chunks.join(thousandSep)
+    if start == 1:
+        result = "-" & result
+
+
 # Common variables for switches
 var
    verbose*:        bool    # verbose mode
