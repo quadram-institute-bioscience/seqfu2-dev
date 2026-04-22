@@ -47,7 +47,7 @@ proc countBases*(s: cstring): BaseCounts =
 
 proc fmtInt*(n: int, thousands: bool): string =
   ## Format an integer with optional thousands separator.
-  if thousands: ($n).insertSep(',')
+  if thousands: fmtIntSep(n)
   else:         $n
 
 

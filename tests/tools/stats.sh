@@ -9,6 +9,12 @@ SEQFU_BIN="${SEQFU_BIN:-$ROOT/bin/seqfu}"
 FASTQ="$ROOT/tests/data/fastq/simple.fastq"
 FASTA="$ROOT/tests/data/fasta/simple.fasta"
 BASES_DIR="$ROOT/tests/data/bases"
+THOUSANDS_FASTA="$(mktemp "${TMPDIR:-/tmp}/seqfu-stats-thousands.XXXXXX.fa")"
+trap 'rm -f "$THOUSANDS_FASTA"' EXIT
+
+for i in $(seq 1 1001); do
+  printf '>seq%s\nA\n' "$i" >>"$THOUSANDS_FASTA"
+done
 
 assert_exit_code "seqfu binary is runnable" 0 "$SEQFU_BIN" version
 
@@ -49,6 +55,15 @@ assert_eq "stats --csv uses comma delimiter" \
   "File,#Seq,Total bp,Avg,N50,N75,N90,auN,Min,Max" \
   "$csv_header"
 
+out_thousands="$("$SEQFU_BIN" stats -t -b "$THOUSANDS_FASTA")"
+thousands_count="$(printf '%s\n' "$out_thousands" | awk -F'\t' 'NR==2 {print $2}')"
+thousands_total="$(printf '%s\n' "$out_thousands" | awk -F'\t' 'NR==2 {print $3}')"
+assert_eq "stats -t formats count with thousands separators" "1,001" "$thousands_count"
+assert_eq "stats -t formats total bp with thousands separators" "1,001" "$thousands_total"
+
+out_thousands_nice="$("$SEQFU_BIN" stats -nt -b "$THOUSANDS_FASTA")"
+assert_contains "stats -nt preserves full count value" "$out_thousands_nice" "1,001"
+
 out_t1="$("$SEQFU_BIN" stats --threads 1 "$FASTQ" "$FASTA")"
 out_t2="$("$SEQFU_BIN" stats --threads 2 "$FASTQ" "$FASTA")"
 assert_eq "stats --threads 1 and 2 produce identical output" "$out_t1" "$out_t2"
@@ -70,16 +85,35 @@ json_out="$("$SEQFU_BIN" stats --json "$FASTQ")"
 assert_contains "stats --json contains numeric Count field" "$json_out" '"Count":5'
 assert_contains "stats --json contains numeric N50 field" "$json_out" '"N50":4'
 
+markdown_out="$("$SEQFU_BIN" stats --markdown -b "$FASTQ")"
+markdown_header="$(printf '%s\n' "$markdown_out" | sed -n '1p')"
+markdown_sep="$(printf '%s\n' "$markdown_out" | sed -n '2p')"
+markdown_row="$(printf '%s\n' "$markdown_out" | sed -n '3p')"
+assert_eq "stats --markdown header row" \
+  '| File | #Seq | Total bp | Avg | N50 | N75 | N90 | auN | Min | Max |' \
+  "$markdown_header"
+assert_eq "stats --markdown separator row" \
+  '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |' \
+  "$markdown_sep"
+assert_eq "stats --markdown data row" \
+  '| simple | 5 | 20 | 4.00 | 4 | 4 | 4 | 4.00 | 4 | 4 |' \
+  "$markdown_row"
+
 help_text="$("$SEQFU_BIN" stats --help)"
 assert_contains "stats help documents --tab-viewer" "$help_text" "--tab-viewer"
 assert_contains "stats help documents --interactive-table alias" "$help_text" "--interactive-table"
 assert_contains "stats help documents --abspath alias" "$help_text" "--abspath"
+assert_contains "stats help documents --markdown" "$help_text" "--markdown"
 assert_contains "stats help documents --full-help" "$help_text" "--full-help"
 
 assert_exit_code "stats rejects --tab-viewer with --nice" 1 \
   "$SEQFU_BIN" stats -V -n "$FASTQ"
 assert_exit_code "stats accepts --interactive-table alias in conflict checks" 1 \
   "$SEQFU_BIN" stats --interactive-table -n "$FASTQ"
+assert_exit_code "stats rejects --markdown with --json" 1 \
+  "$SEQFU_BIN" stats --markdown --json "$FASTQ"
+assert_exit_code "stats rejects --markdown with --noheader" 1 \
+  "$SEQFU_BIN" stats --markdown --noheader "$FASTQ"
 assert_exit_code "stats rejects --basename with --abspath alias" 1 \
   "$SEQFU_BIN" stats --abspath -b "$FASTQ"
 

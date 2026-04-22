@@ -10,7 +10,7 @@ requires "nim >= 2.0", "regex >= 0.23", "checksums", "docopt#v0.7.1", "terminalt
         "iterutils", "argparse",  "zip", "datamancer >= 0.3",
         "illwill#v0.2.0", "colorize",
         "taskpools >= 0.1.0", "malebolgia >= 1.3.2",
-        "tableview >= 0.3.6", "lesster >= 0.3.0"
+        "tableview >= 0.5.0", "lesster >= 0.3.0"
 
 srcDir = "src"
 binDir = "bin" 

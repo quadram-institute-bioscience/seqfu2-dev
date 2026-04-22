@@ -8,7 +8,7 @@ number of records, total bases, average length, Nx metrics (`N50`, `N75`,
 (`L50`, `L75`, `L90`).
 
 It is intended for quick QC summaries across one or more files and supports
-tabular, JSON, and interactive table outputs.
+tabular, Markdown, JSON, and interactive table outputs.
 
 ## Synopsis
 
@@ -31,11 +31,12 @@ These options are mutually exclusive.
 ### Output mode
 
 - `-n, --nice` print an aligned terminal table
+- `--markdown` print a Markdown table
 - `-j, --json` print JSON
 - `-V, --tab-viewer` open interactive table view (TUI)
 - `--interactive-table` alias for `--tab-viewer`
 
-`--nice`, `--json`, and `--tab-viewer` are mutually exclusive.
+`--nice`, `--markdown`, `--json`, and `--tab-viewer` are mutually exclusive.
 
 ### Output content
 
@@ -129,6 +130,14 @@ Structured output for downstream tools.
 seqfu stats --json sample.fastq.gz
 ```
 
+### Markdown (`--markdown`)
+
+Markdown table output is useful for reports, notebooks, and README snippets.
+
+```bash
+seqfu stats --markdown sample.fastq.gz
+```
+
 ### Interactive TUI (`--tab-viewer`)
 
 Interactive table viewer for sorting/filtering/exporting results.
@@ -167,4 +176,10 @@ Generate MultiQC table:
 
 ```bash
 seqfu stats --multiqc seqfu_stats_mqc.tsv *.fa.gz
+```
+
+Generate a Markdown report table:
+
+```bash
+seqfu stats --markdown -b --gc sampleA.fa sampleB.fa
 ```

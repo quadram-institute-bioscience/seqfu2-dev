@@ -12,6 +12,9 @@ import ./apps/counts
 import ./apps/phix
 import ./apps/primer
 import ./apps/derep
+import ./apps/rc
+import ./apps/tabcheck
+import ./apps/subsample
 
 var progs = {
   "head":  seqfuHead,
@@ -25,24 +28,30 @@ var progs = {
   "counts": seqfuCounts,
   "count": seqfuCounts,
   "derep": seqfuDerep,
+  "rc": seqfuRc,
+  "tabcheck": seqfuTabcheck,
+  "subsample": seqfuSubsample,
 }.toTable
 
 let helpGroups = @[
   ("General Operations", @[
     ("head",  "print first sequences"),
     ("tail",  "print last sequences"),
+    ("rc", "reverse-complement strings or FASTA/FASTQ"),
     ("interleave", "interleave paired FASTQ"),
     ("deinterleave", "split interleaved FASTQ into R1/R2"),
   ]),
   ("Filtering and Trimming", @[
     ("primers", "remove amplicon primers"),
     ("phix",  "remove PhiX contamination"),
+    ("subsample", "randomly subsample reads"),
   ]),
   ("Analysis and Reporting", @[
     ("counts", "count records (paired-end aware)"),
     ("derep", "collapse identical sequences (dereplication)"),
     ("bases", "print base composition"),
     ("stats", "print file statistics"),
+    ("tabcheck", "validate TSV/CSV tables and profile columns"),
   ]),
 ]
 

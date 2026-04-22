@@ -5,6 +5,7 @@
 
 import tables
 import strutils
+import sequtils
 import terminaltables
 import malebolgia
 import json
@@ -46,25 +47,32 @@ proc statsHeader(opts: StatsOptions): seq[string] =
     result.add(@["L50", "L75", "L90"])
 
 
+proc formatStatInt(value: int, opts: StatsOptions): string =
+  if opts.thousands and opts.delim != ",":
+    result = fmtIntSep(value)
+  else:
+    result = $value
+
+
 proc toSequence(s: FastxStats, opts: StatsOptions): seq[string] =
   var
     fmt = if opts.thousands and opts.delim != ",": "t" else: ""
   result.add(s.filename)
-  result.add(fmtFloat(float(s.count), 0, fmt))
-  result.add(fmtFloat(float(s.sum), 0, fmt))
+  result.add(formatStatInt(s.count, opts))
+  result.add(formatStatInt(s.sum, opts))
   result.add(fmtFloat(float(s.avg), opts.precision, fmt))
-  result.add(fmtFloat(float(s.n50), 0, fmt))
-  result.add(fmtFloat(float(s.n75), 0, fmt))
-  result.add(fmtFloat(float(s.n90), 0, fmt))
+  result.add(formatStatInt(s.n50, opts))
+  result.add(formatStatInt(s.n75, opts))
+  result.add(formatStatInt(s.n90, opts))
   result.add(fmtFloat(float(s.auN), opts.precision, fmt))
-  result.add(fmtFloat(float(s.min), 0, fmt))
-  result.add(fmtFloat(float(s.max), 0, fmt))
+  result.add(formatStatInt(s.min, opts))
+  result.add(formatStatInt(s.max, opts))
   if opts.gc:
     result.add(fmtFloat(float(s.gc), opts.precision, fmt))
   if opts.index:
-    result.add(fmtFloat(float(s.l50), 0, fmt))
-    result.add(fmtFloat(float(s.l75), 0, fmt))
-    result.add(fmtFloat(float(s.l90), 0, fmt))
+    result.add(formatStatInt(s.l50, opts))
+    result.add(formatStatInt(s.l75, opts))
+    result.add(formatStatInt(s.l90, opts))
 
 
 proc displayNice(statsList: seq[FastxStats], opts: StatsOptions) =
@@ -83,6 +91,25 @@ proc displayDelimited(statsList: seq[FastxStats], opts: StatsOptions): string =
   for stat in statsList:
     if stat.count > 0:
       result &= stat.toSequence(opts).join(opts.delim) & "\n"
+
+
+proc escapeMarkdownCell(value: string): string =
+  result = value.replace("|", "\\|")
+  result = result.replace("\n", " ")
+  result = result.replace("\r", " ")
+
+
+proc displayMarkdown(statsList: seq[FastxStats], opts: StatsOptions): string =
+  let headers = statsHeader(opts)
+  result &= "| " & headers.mapIt(escapeMarkdownCell(it)).join(" | ") & " |\n"
+  var alignMarkers = newSeq[string](headers.len)
+  for i in 0 ..< headers.len:
+    alignMarkers[i] = if i == 0: "---" else: "---:"
+  result &= "| " & alignMarkers.join(" | ") & " |\n"
+  for stat in statsList:
+    if stat.count > 0:
+      let row = stat.toSequence(opts).mapIt(escapeMarkdownCell(it))
+      result &= "| " & row.join(" | ") & " |\n"
 
 
 proc toStatsTableData(statsList: seq[FastxStats], opts: StatsOptions): TableData =
@@ -219,6 +246,7 @@ Options:
   Output mode:
     -n, --nice              Print aligned terminal table
     -j, --json              Print JSON
+    --markdown              Print Markdown table
     -V, --tab-viewer        Open interactive table view (TUI)
     --interactive-table     Alias for --tab-viewer
 
@@ -262,6 +290,7 @@ Options:
     printAbs = bool(args["--abs-path"]) or bool(args["--abspath"])
     nice = bool(args["--nice"])
     printJson = bool(args["--json"])
+    printMarkdown = bool(args["--markdown"])
     interactiveTable = bool(args["--tab-viewer"]) or bool(args["--interactive-table"])
     printHeader = not bool(args["--noheader"])
     writeMultiQC = $args["--multiqc"] != "nil"
@@ -311,11 +340,23 @@ Sample	col1	col2	col3	col4	col5	col6	col7	col8	col9	col10
   if nice and printJson:
     stderr.writeLine("ERROR: --nice and --json are mutually exclusive")
     return 1
+  if nice and printMarkdown:
+    stderr.writeLine("ERROR: --nice and --markdown are mutually exclusive")
+    return 1
   if interactiveTable and printJson:
     stderr.writeLine("ERROR: --tab-viewer/--interactive-table and --json are mutually exclusive")
     return 1
+  if interactiveTable and printMarkdown:
+    stderr.writeLine("ERROR: --tab-viewer/--interactive-table and --markdown are mutually exclusive")
+    return 1
   if interactiveTable and nice:
     stderr.writeLine("ERROR: --tab-viewer/--interactive-table and --nice are mutually exclusive")
+    return 1
+  if printJson and printMarkdown:
+    stderr.writeLine("ERROR: --json and --markdown are mutually exclusive")
+    return 1
+  if printMarkdown and not printHeader:
+    stderr.writeLine("ERROR: --markdown and --noheader are mutually exclusive")
     return 1
 
   var
@@ -456,6 +497,8 @@ Sample	col1	col2	col3	col4	col5	col6	col7	col8	col9	col10
     for i in statsList:
       jsonList.add(i.toJsonNode())
     echo $jsonList
+  elif printMarkdown:
+    print displayMarkdown(statsList, opt)
   elif interactiveTable:
     {.cast(gcsafe).}:
       viewTable(toStatsTableData(statsList, opt), filename = "seqfu stats", hasHeader = opt.header)
